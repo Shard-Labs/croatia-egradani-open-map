@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run pytest
+        run: pytest -v
+
+      - name: Run unittest discovery
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Public-only privacy and secret audit
+        run: |
+          python - << 'PY'
+          import re
+          from pathlib import Path
+
+          forbidden_literals = [
+              "/Users/",
+              "100.64.",
+              "blockchain-it",
+              "ghp_",
+              "gho_",
+          ]
+          forbidden_regexes = [
+              re.compile(r"(?<![A-Za-z0-9-])sk-(?:proj-|live-|test-)?[A-Za-z0-9]{20,}"),
+              re.compile(r"\bBearer\s+[A-Za-z0-9._-]{8,}"),
+          ]
+
+          hits = []
+          for path in sorted(Path(".").rglob("*")):
+              if not path.is_file():
+                  continue
+              if any(part in {".git", "__pycache__", ".pytest_cache"} for part in path.parts):
+                  continue
+              if path.parts[:3] == (".github", "workflows", "ci.yml"):
+                  continue
+              try:
+                  text = path.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+              for lit in forbidden_literals:
+                  if lit in text:
+                      hits.append((str(path), lit))
+              for rx in forbidden_regexes:
+                  if rx.search(text):
+                      hits.append((str(path), rx.pattern))
+
+          assert not hits, f"Forbidden patterns found: {hits}"
+          print("Privacy/secret audit passed with 0 hits.")
+          PY
