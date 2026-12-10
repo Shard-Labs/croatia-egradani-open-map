@@ -53,7 +53,7 @@ class HeadlessChromeSafetyTests(unittest.TestCase):
         nias_html = (FIXTURES / "nias_gate.html").read_text(encoding="utf-8")
         captcha_html = (
             "<html><head><title>Gate</title></head>"
-            "<body><div class='cf-turnstile'>Verify you are human</div></body></html>"
+            "<body><div class='cf-turnstile' data-sitekey='1x000'></div></body></html>"
         )
 
         with patch("crawler.headless_chrome.find_chrome_binary", return_value="/usr/bin/chromium"):

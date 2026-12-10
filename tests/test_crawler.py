@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from crawler.crawl_egradani import run_crawl
+from crawler.headless_chrome import CaptchaGateError, HostRateLimiter, RenderedPage
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
@@ -172,6 +173,75 @@ class CrawlerOfflineTests(unittest.TestCase):
             ]
             self.assertGreaterEqual(len(attachments), 1)
             self.assertTrue((out_dir / "raw_html").is_dir())
+
+    def test_render_js_refuses_gates_and_honors_rate_limiter_and_final_url(self) -> None:
+        tiny_shell = "<html><body><div id='app'></div></body></html>"
+        rendered_public = (
+            "<html><head><title>Javna stranica</title></head>"
+            "<body><main><h1>Javna stranica</h1><p>Detalji usluge.</p></main></body></html>"
+        )
+
+        def fake_fetcher(url: str) -> dict:
+            return {
+                "ok": True,
+                "kind": "html",
+                "status": 200,
+                "final_url": url,
+                "content_type": "text/html; charset=utf-8",
+                "html": tiny_shell,
+                "error": None,
+            }
+
+        seen_limiters = []
+
+        def fake_renderer(url: str, *, rate_limiter=None) -> RenderedPage:
+            seen_limiters.append(rate_limiter)
+            if "captcha" in url:
+                raise CaptchaGateError("CAPTCHA challenge detected")
+            return RenderedPage(
+                url=url,
+                final_url="https://portal.example.hr/public-final",
+                html=rendered_public,
+                backend="chrome_cli",
+            )
+
+        sleeps = []
+        seeds = [
+            ("https://portal.example.hr/captcha-shell", "external", 0),
+            ("https://portal.example.hr/public-shell", "external", 0),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            scrape_map = run_crawl(
+                out_dir,
+                delay=0.5,
+                max_pages=10,
+                skip_external=True,
+                render_js=True,
+                save_raw_html=False,
+                seeds=seeds,
+                fetcher=fake_fetcher,
+                renderer=fake_renderer,
+                sleep_fn=sleeps.append,
+            )
+
+            self.assertEqual(scrape_map["counts"]["pages_crawled"], 1)
+            self.assertEqual(scrape_map["counts"]["auth_gates_skipped"], 1)
+            self.assertTrue(all(isinstance(rl, HostRateLimiter) for rl in seen_limiters))
+            self.assertGreaterEqual(len(sleeps), 1)
+            pages = [
+                json.loads(line)
+                for line in (out_dir / "pages.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual(pages[0]["final_url"], "https://portal.example.hr/public-final")
+            gates = [
+                json.loads(line)
+                for line in (out_dir / "auth_gates.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertIn("js_gate_refused:CaptchaGateError", gates[0]["reason"])
 
 
 if __name__ == "__main__":

@@ -61,13 +61,18 @@ class RenderedPage:
 class HostRateLimiter:
     """Simple monotonic per-host rate limiter."""
 
-    def __init__(self, min_delay_seconds: float = 0.5) -> None:
+    def __init__(
+        self,
+        min_delay_seconds: float = 0.5,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
         if min_delay_seconds < 0:
             raise ValueError("min_delay_seconds must be non-negative")
         self.min_delay_seconds = min_delay_seconds
+        self.sleep_fn = sleep_fn
         self._last_seen: Dict[str, float] = defaultdict(float)
 
-    def wait(self, url: str, sleep_fn: Callable[[float], None] = time.sleep) -> float:
+    def wait(self, url: str, sleep_fn: Optional[Callable[[float], None]] = None) -> float:
         """Sleep if needed to respect min_delay_seconds for url's host; returns wait seconds."""
         host = urllib.parse.urlparse(url).netloc.lower()
         now = time.monotonic()
@@ -75,7 +80,7 @@ class HostRateLimiter:
         elapsed = now - last if last else self.min_delay_seconds
         remaining = max(0.0, self.min_delay_seconds - elapsed)
         if remaining > 0:
-            sleep_fn(remaining)
+            (sleep_fn or self.sleep_fn)(remaining)
         self._last_seen[host] = time.monotonic()
         return remaining
 

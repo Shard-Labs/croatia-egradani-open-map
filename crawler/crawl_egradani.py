@@ -14,17 +14,22 @@ from collections import Counter, defaultdict, deque
 import gzip
 import json
 from pathlib import Path
+import re
 import ssl
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
-import re
 
 from bs4 import BeautifulSoup
 
-from crawler.headless_chrome import GateRefusalError, render_public_page
+from crawler.headless_chrome import (
+    GateRefusalError,
+    HostRateLimiter,
+    RenderedPage,
+    render_public_page,
+)
 from crawler.parsers import parse_public_page
 from crawler.parsers.base import (
     AUTH_HOST_MARKERS,
@@ -174,6 +179,56 @@ def _extract_catalog_card(card: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _build_page_record(
+    *,
+    url: str,
+    final_url: str,
+    final_host: str,
+    parsed: Dict[str, Any],
+    archetype: str,
+    depth: int,
+    discovered_from: str,
+    http_status: Optional[int],
+    html: str,
+    out_dir: Path,
+    raw_dir: Path,
+    save_raw_html: bool,
+) -> Dict[str, Any]:
+    raw_gz_rel = None
+    if save_raw_html:
+        gz_path = raw_dir / f"{sha256_text(final_url)}.html.gz"
+        with gzip.open(gz_path, "wt", encoding="utf-8") as gf:
+            gf.write(html)
+        raw_gz_rel = str(gz_path.relative_to(out_dir))
+
+    return {
+        "url": url,
+        "final_url": final_url,
+        "domain": final_host,
+        "archetype": archetype,
+        "depth": depth,
+        "discovered_from": discovered_from,
+        "http_status": http_status,
+        "sha256": sha256_text(html),
+        "raw_html_gz": raw_gz_rel,
+        "page_title": parsed["page_title"],
+        "h1": parsed["h1"],
+        "meta_description": parsed["meta_description"],
+        "lead": parsed["lead"],
+        "breadcrumbs": parsed["breadcrumbs"],
+        "headings": parsed["headings"],
+        "sections": parsed["sections"],
+        "grid_cards": parsed["grid_cards"],
+        "sidebar": parsed["sidebar"],
+        "tables": parsed["tables"],
+        "forms": parsed["forms"],
+        "clean_text": parsed["clean_text"],
+        "clean_text_chars": len(parsed["clean_text"]),
+        "outgoing_links_count": len(parsed["outgoing_links"]),
+        "attachments_count": len(parsed["attachments"]),
+    }
+
+
 def run_crawl(
     out_dir: Path,
     *,
@@ -184,6 +239,7 @@ def run_crawl(
     save_raw_html: bool = True,
     seeds: Optional[List[Tuple[str, str, int]]] = None,
     fetcher: Callable[[str], Dict[str, Any]] = fetch_url,
+    renderer: Callable[..., RenderedPage] = render_public_page,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> Dict[str, Any]:
     """Run a polite, strictly public crawl and write catalog/DOM artifacts to out_dir."""
@@ -200,7 +256,7 @@ def run_crawl(
             seen.add(nu)
             queue.append((nu, htype, depth, "seed"))
 
-    host_last_ts: Dict[str, float] = defaultdict(float)
+    rate_limiter = HostRateLimiter(min_delay_seconds=delay, sleep_fn=sleep_fn)
     pages_records: List[Dict[str, Any]] = []
     attachments_seen: Dict[str, Dict[str, Any]] = {}
     auth_gates_seen: Dict[str, Dict[str, Any]] = {}
@@ -219,15 +275,6 @@ def run_crawl(
     domain_stats: Dict[str, Counter[str]] = defaultdict(Counter)
     form_signatures: Dict[str, Dict[str, Any]] = {}
     queued_external: Set[str] = set()
-
-    def respect_rate_limit(target_url: str) -> None:
-        host = urllib.parse.urlparse(target_url).netloc.lower()
-        last = host_last_ts.get(host, 0.0)
-        if last > 0:
-            wait_s = delay - (time.monotonic() - last)
-            if wait_s > 0:
-                sleep_fn(wait_s)
-        host_last_ts[host] = time.monotonic()
 
     def enqueue(raw_u: str, base_u: str, htype: str, depth: int, discovered_from: str) -> None:
         nu = normalize_url(raw_u, base_u)
@@ -248,19 +295,50 @@ def run_crawl(
         seen.add(nu)
         queue.append((nu, htype, depth, discovered_from))
 
-    def maybe_render_js(url_to_render: str, html: str) -> str:
-        if not render_js or len(html.strip()) >= 400:
-            return html
-        try:
-            rendered = render_public_page(url_to_render)
-            return rendered.html or html
-        except (GateRefusalError, FileNotFoundError, ImportError):
-            return html
+    def enqueue_portal_links(
+        outgoing_links: List[Dict[str, Any]],
+        same_host: str,
+        base_url: str,
+        next_depth: int,
+    ) -> None:
+        for lk in outgoing_links:
+            lu = lk["url"]
+            lhost = urllib.parse.urlparse(lu).netloc.lower()
+            if lhost == same_host:
+                enqueue(lu, base_url, "", next_depth, base_url)
+            elif not skip_external and lu not in queued_external:
+                if lhost.endswith(".gov.hr") or lhost.endswith(".hr"):
+                    queued_external.add(lu)
+                    enqueue(lu, base_url, "linked_official_page", next_depth, base_url)
+
+    def resolve_html_and_gate(
+        raw_final_url: str, html: str
+    ) -> Tuple[str, str, Optional[str]]:
+        """Optionally render thin JS shells via headless browser and detect gates.
+
+        Never swallows GateRefusalError: any JS-rendered auth or CAPTCHA gate
+        aborts indexing and records the gate reason.
+        """
+        resolved_url = normalize_url(raw_final_url) or raw_final_url
+        resolved_html = html
+        if render_js and len(html.strip()) < 400:
+            try:
+                rendered = renderer(resolved_url, rate_limiter=rate_limiter)
+                resolved_html = rendered.html or html
+                resolved_url = normalize_url(rendered.final_url) or rendered.final_url or resolved_url
+            except GateRefusalError as exc:
+                return resolved_url, resolved_html, f"js_gate_refused:{type(exc).__name__}:{exc}"
+            except (FileNotFoundError, ImportError):
+                pass
+        gate_reason = detect_auth_or_captcha_html(
+            BeautifulSoup(resolved_html, "html.parser"), resolved_url
+        )
+        return resolved_url, resolved_html, gate_reason
 
     while queue and len(pages_records) < max_pages:
         url, hint_type, depth, discovered_from = queue.popleft()
         host = urllib.parse.urlparse(url).netloc.lower()
-        respect_rate_limit(url)
+        rate_limiter.wait(url)
 
         res = fetcher(url)
         domain_stats[host][res["kind"]] += 1
@@ -285,10 +363,7 @@ def run_crawl(
                 )
             continue
 
-        final_url = normalize_url(res["final_url"]) or res["final_url"]
-        html = maybe_render_js(final_url, res["html"])
-        soup_check = BeautifulSoup(html, "html.parser")
-        gate_reason = detect_auth_or_captcha_html(soup_check, final_url)
+        final_url, html, gate_reason = resolve_html_and_gate(res["final_url"], res["html"])
         if gate_reason:
             domain_stats[host]["auth_or_captcha_gate"] += 1
             auth_gates_seen[url] = {
@@ -298,13 +373,6 @@ def run_crawl(
                 "discovered_from": discovered_from,
             }
             continue
-
-        raw_gz_rel = None
-        if save_raw_html:
-            gz_path = raw_dir / f"{sha256_text(final_url)}.html.gz"
-            with gzip.open(gz_path, "wt", encoding="utf-8") as gf:
-                gf.write(html)
-            raw_gz_rel = str(gz_path.relative_to(out_dir))
 
         final_host = urllib.parse.urlparse(final_url).netloc.lower()
         parsed = parse_public_page(url, final_url, html, hint_type=hint_type)
@@ -369,32 +437,20 @@ def run_crawl(
                     service_backlinks[su].add(final_url)
 
         pages_records.append(
-            {
-                "url": url,
-                "final_url": final_url,
-                "domain": final_host,
-                "archetype": parsed["archetype"],
-                "depth": depth,
-                "discovered_from": discovered_from,
-                "http_status": res["status"],
-                "sha256": sha256_text(html),
-                "raw_html_gz": raw_gz_rel,
-                "page_title": parsed["page_title"],
-                "h1": parsed["h1"],
-                "meta_description": parsed["meta_description"],
-                "lead": parsed["lead"],
-                "breadcrumbs": parsed["breadcrumbs"],
-                "headings": parsed["headings"],
-                "sections": parsed["sections"],
-                "grid_cards": parsed["grid_cards"],
-                "sidebar": parsed["sidebar"],
-                "tables": parsed["tables"],
-                "forms": parsed["forms"],
-                "clean_text": parsed["clean_text"],
-                "clean_text_chars": len(parsed["clean_text"]),
-                "outgoing_links_count": len(parsed["outgoing_links"]),
-                "attachments_count": len(parsed["attachments"]),
-            }
+            _build_page_record(
+                url=url,
+                final_url=final_url,
+                final_host=final_host,
+                parsed=parsed,
+                archetype=parsed["archetype"],
+                depth=depth,
+                discovered_from=discovered_from,
+                http_status=res["status"],
+                html=html,
+                out_dir=out_dir,
+                raw_dir=raw_dir,
+                save_raw_html=save_raw_html,
+            )
         )
 
         if final_host == "gov.hr" and depth < 7:
@@ -403,25 +459,11 @@ def run_crawl(
                     enqueue(lk["href"], final_url, "", depth + 1, final_url)
             for p_lk in parsed["pager"]:
                 enqueue(p_lk["href"], final_url, "notices_list", depth + 1, final_url)
-            for lk in parsed["outgoing_links"]:
-                lu = lk["url"]
-                lhost = urllib.parse.urlparse(lu).netloc.lower()
-                if lhost == "gov.hr":
-                    enqueue(lu, final_url, "", depth + 1, final_url)
-                elif not skip_external and lu not in queued_external:
-                    if lhost.endswith(".gov.hr") or lhost.endswith(".hr"):
-                        queued_external.add(lu)
-                        enqueue(lu, final_url, "linked_official_page", depth + 1, final_url)
+            enqueue_portal_links(parsed["outgoing_links"], "gov.hr", final_url, depth + 1)
         elif final_host == "zivotne-situacije.gov.hr" and depth < 6:
-            for lk in parsed["outgoing_links"]:
-                lu = lk["url"]
-                lhost = urllib.parse.urlparse(lu).netloc.lower()
-                if lhost == "zivotne-situacije.gov.hr":
-                    enqueue(lu, final_url, "", depth + 1, final_url)
-                elif not skip_external and lu not in queued_external:
-                    if lhost.endswith(".gov.hr") or lhost.endswith(".hr"):
-                        queued_external.add(lu)
-                        enqueue(lu, final_url, "linked_official_page", depth + 1, final_url)
+            enqueue_portal_links(
+                parsed["outgoing_links"], "zivotne-situacije.gov.hr", final_url, depth + 1
+            )
 
     # Probe every catalog service URL once to classify public landing vs NIAS auth gate.
     if not skip_external:
@@ -429,16 +471,15 @@ def run_crawl(
             if su in seen or su in auth_gates_seen or len(pages_records) >= max_pages:
                 continue
             host = urllib.parse.urlparse(su).netloc.lower()
-            respect_rate_limit(su)
+            rate_limiter.wait(su)
             res = fetcher(su)
             domain_stats[host][res["kind"]] += 1
             if res["ok"]:
-                final_url = normalize_url(res["final_url"]) or res["final_url"]
-                html = maybe_render_js(final_url, res["html"])
-                gate_reason = detect_auth_or_captcha_html(
-                    BeautifulSoup(html, "html.parser"), final_url
+                final_url, html, gate_reason = resolve_html_and_gate(
+                    res["final_url"], res["html"]
                 )
                 if gate_reason:
+                    domain_stats[host]["auth_or_captcha_gate"] += 1
                     auth_gates_seen[su] = {
                         "url": su,
                         "final_url": final_url,
@@ -449,39 +490,22 @@ def run_crawl(
                 parsed = parse_public_page(
                     su, final_url, html, hint_type="service_public_landing"
                 )
-                raw_gz_rel = None
-                if save_raw_html:
-                    gz_path = raw_dir / f"{sha256_text(final_url)}.html.gz"
-                    with gzip.open(gz_path, "wt", encoding="utf-8") as gf:
-                        gf.write(html)
-                    raw_gz_rel = str(gz_path.relative_to(out_dir))
+                final_host = urllib.parse.urlparse(final_url).netloc.lower()
                 pages_records.append(
-                    {
-                        "url": su,
-                        "final_url": final_url,
-                        "domain": urllib.parse.urlparse(final_url).netloc.lower(),
-                        "archetype": "service_public_landing",
-                        "depth": 1,
-                        "discovered_from": "catalog",
-                        "http_status": res["status"],
-                        "sha256": sha256_text(html),
-                        "raw_html_gz": raw_gz_rel,
-                        "page_title": parsed["page_title"],
-                        "h1": parsed["h1"],
-                        "meta_description": parsed["meta_description"],
-                        "lead": parsed["lead"],
-                        "breadcrumbs": parsed["breadcrumbs"],
-                        "headings": parsed["headings"],
-                        "sections": parsed["sections"],
-                        "grid_cards": parsed["grid_cards"],
-                        "sidebar": parsed["sidebar"],
-                        "tables": parsed["tables"],
-                        "forms": parsed["forms"],
-                        "clean_text": parsed["clean_text"],
-                        "clean_text_chars": len(parsed["clean_text"]),
-                        "outgoing_links_count": len(parsed["outgoing_links"]),
-                        "attachments_count": len(parsed["attachments"]),
-                    }
+                    _build_page_record(
+                        url=su,
+                        final_url=final_url,
+                        final_host=final_host,
+                        parsed=parsed,
+                        archetype="service_public_landing",
+                        depth=1,
+                        discovered_from="catalog",
+                        http_status=res["status"],
+                        html=html,
+                        out_dir=out_dir,
+                        raw_dir=raw_dir,
+                        save_raw_html=save_raw_html,
+                    )
                 )
                 archetype_counts["service_public_landing"] += 1
             elif res["kind"] == "auth_gate":

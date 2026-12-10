@@ -24,15 +24,23 @@ AUTH_HOST_MARKERS = (
 
 AUTH_PATH_MARKERS = (
     "sendauthnrequest",
+    "send-authentication-request",
     "/saml",
     "/oauth",
     "/openid",
     "/login",
     "/sso",
+    "nias_sso",
+    "niassignonrequest",
+    "nias.aspx",
+    "servisinias",
     "loginnias",
+    "/fincollect/auth",
     "e_gradani.aspx",
     "promjenasubjekta",
 )
+
+_NIAS_SEGMENT_RE = re.compile(r"(?:^|/)nias(?:/|$)", re.IGNORECASE)
 
 AUTH_TITLE_MARKERS = (
     "nias",
@@ -131,6 +139,10 @@ def normalize_url(raw_url: str, base_url: str = "https://gov.hr/") -> Optional[s
     if p.scheme not in ("http", "https") or not p.netloc:
         return None
     host = p.netloc.lower()
+    if ":" in host:
+        hostname, _, port = host.rpartition(":")
+        if not hostname or not port.isdigit():
+            return None
     if host in ("gov.hr", "www.gov.hr", "zivotne-situacije.gov.hr"):
         scheme = "https"
         if host == "www.gov.hr":
@@ -170,6 +182,8 @@ def is_auth_url(url: str) -> bool:
         return True
     if any(m in path_q for m in AUTH_PATH_MARKERS):
         return True
+    if _NIAS_SEGMENT_RE.search(p.path):
+        return True
     return False
 
 
@@ -194,24 +208,47 @@ def clean_ws(text: str) -> str:
 
 
 def detect_auth_or_captcha_html(soup: BeautifulSoup, final_url: str = "") -> Optional[str]:
-    """Detect login forms, NIAS gates, or visible CAPTCHA challenges in HTML.
+    """Detect login forms, NIAS SAML gates, or visible CAPTCHA challenges in HTML.
 
     Note: gov.hr embeds an invisible reCAPTCHA v3 enterprise script on its feedback
-    form; only treat an explicit challenge widget without an <article> as a gate.
+    form; only treat explicit challenge widgets or non-article reCAPTCHA gates as
+    CAPTCHA challenges. Public gov.hr <article> pages mentioning NIAS in the title
+    are also exempt from title-based auth classification.
     """
     if final_url and is_auth_url(final_url):
         return f"redirected_to_auth:{final_url}"
+
+    has_article = soup.find("article") is not None
     title = soup.title.get_text(" ", strip=True).lower() if soup.title else ""
-    if any(m in title for m in AUTH_TITLE_MARKERS):
+    if any(m in title for m in AUTH_TITLE_MARKERS) and not has_article:
         return f"auth_title:{title[:80]}"
+
     if soup.find("input", {"type": "password"}):
         return "password_form_present"
+
+    for fm in soup.find_all("form"):
+        action = (fm.get("action") or "").strip()
+        if action and is_auth_url(urllib.parse.urljoin(final_url or "https://gov.hr/", action)):
+            return "saml_autosubmit_gate"
+        if fm.find("input", {"name": re.compile(r"^SAMLRequest$", re.IGNORECASE)}):
+            return "saml_autosubmit_gate"
+
+    if soup.select_one(
+        ".cf-turnstile, .h-captcha, iframe[src*='turnstile'], iframe[src*='hcaptcha']"
+    ):
+        return "captcha_challenge"
+
     txt_low = (soup.get_text(" ", strip=True)[:2000]).lower()
     if "prijava putem nias" in txt_low and len(txt_low) < 1200:
         return "nias_login_gate"
-    if any(m in txt_low for m in CAPTCHA_TEXT_MARKERS):
-        if soup.select_one(".g-recaptcha, .h-captcha, .cf-turnstile") and not soup.find("article"):
-            return "captcha_challenge"
+
+    has_recaptcha_or_marker = bool(
+        soup.select_one(".g-recaptcha, iframe[src*='recaptcha']")
+        or any(m in txt_low for m in CAPTCHA_TEXT_MARKERS)
+    )
+    if has_recaptcha_or_marker and not has_article:
+        return "captcha_challenge"
+
     return None
 
 

@@ -20,10 +20,10 @@ Ovaj repozitorij donosi otvorenu, strojno čitljivu kartu i skup alata za parsir
 
 | Metric | Count | File / Source |
 |---|---:|---|
-| **e-Građani catalog services (`Katalog usluga`)** | **124** | [`data/services_catalog.jsonl`](data/services_catalog.jsonl) (124 matched in `/en/` mirror; 49 public landings, 72 NIAS/auth-gated, 3 unreachable/error) |
+| **e-Građani catalog services (`Katalog usluga`)** | **124** | [`data/services_catalog.jsonl`](data/services_catalog.jsonl) (124 matched in `/en/` mirror; 38 public landings, 83 NIAS/auth-gated, 3 unreachable/error) |
 | **Public HTML pages crawled** | **2,188** | Summarized in [`data/scrape_map.json`](data/scrape_map.json) (971 `gov.hr`, 33 `zivotne-situacije.gov.hr`, 1,184 linked public `.gov.hr`/`.hr` pages) |
-| **Inventoried official documents (PDF/DOCX/XLSX/etc.)** | **2,407** | [`data/attachments_inventory.jsonl`](data/attachments_inventory.jsonl) |
-| **Documented NIAS / auth-gate catalog services** | **72** | Tracked in [`data/services_catalog.jsonl`](data/services_catalog.jsonl) (`140` total skipped auth/cert/login endpoints in [`data/auth_gates.jsonl`](data/auth_gates.jsonl)) |
+| **Inventoried official documents (PDF/DOCX/XLSX/etc.)** | **2,406** | [`data/attachments_inventory.jsonl`](data/attachments_inventory.jsonl) |
+| **Documented NIAS / auth-gate catalog services** | **83** | Tracked in [`data/services_catalog.jsonl`](data/services_catalog.jsonl) (`150` total skipped auth/cert/login endpoints in [`data/auth_gates.jsonl`](data/auth_gates.jsonl)) |
 
 ---
 

@@ -6,15 +6,14 @@
     "pages_crawled": 2188,
     "catalog_services": 124,
     "catalog_services_en_matched": 124,
-    "public_service_landings": 49,
-    "auth_gated_services": 72,
+    "public_service_landings": 38,
+    "auth_gated_services": 83,
     "govhr_pages": 971,
     "zivotne_pages": 33,
     "external_public_pages": 1184,
-    "attachments_discovered": 2407,
-    "auth_gates_skipped": 140,
+    "attachments_discovered": 2406,
+    "auth_gates_skipped": 150,
     "errors": 76,
-    "stage13_muse_items": 1060,
     "total_snapshot_mb": 37.12
   },
   "archetype_counts": {
@@ -1759,7 +1758,7 @@
       },
       {
         "host": "sudreg.pravosudje.hr",
-        "example_url": "https://sudreg.pravosudje.hr/api/nias/send-authentication-request?appSessionId=6923048743974&callbackUrl=https%3A%2F%2Fsudreg.pravosudje.hr%2Fords%2Fr%2Fesudreg%2Fesudreg%2Fnias-login-page&callbackErrorUrl=http%3A%2F%2Fsudreg.pravosudje.hr%2Fords%2Fr%2Fesudreg%2Fesudreg%2Fnias-error-page%3Fclear%3D999&cs=3WY0tiitj0o25NYxkxHXH_fZYCWeltW4RBNGp5px_2tC5a83D1MACiqHwzy_n8iLXBdizQb9jun2vmKmERuSgyQ",
+        "example_url": "https://sudreg.pravosudje.hr/api/nias/send-authentication-request",
         "id": null,
         "name": null,
         "action": "https://nias.gov.hr/sso-http",
@@ -2028,7 +2027,7 @@
       },
       {
         "host": "e-kaznena.pravosudje.hr",
-        "example_url": "https://e-kaznena.pravosudje.hr/api/nias/send-authentication-request?appSessionId=15171260006345&callbackUrl=https%3A%2F%2Fe-kaznena.pravosudje.hr%2Fords%2Fr%2Fkaznena%2Fekaznena%2Fnias-login-page%3Fsession%3D15171260006345&callbackErrorUrl=https%3A%2F%2Fe-kaznena.pravosudje.hr%2Fords%2Fr%2Fkaznena%2Fekaznena%2Fnias-error-page%3Fclear%3D999%26session%3D15171260006345%26cs%3D3bxj-9llujW6Erx-0sx4LMQxkftIH470KxZa9oN3CPyOZGBGK5hFiCmt-dE7gX3cYRnXCEVR8EsvZTOAW9styhQ",
+        "example_url": "https://e-kaznena.pravosudje.hr/api/nias/send-authentication-request",
         "id": null,
         "name": null,
         "action": "https://nias.gov.hr/sso-http",
@@ -8919,12 +8918,19 @@
     ],
     "path_markers": [
       "sendauthnrequest",
+      "send-authentication-request",
       "/saml",
       "/oauth",
       "/openid",
       "/login",
       "/sso",
+      "/nias",
+      "nias_sso",
+      "niassignonrequest",
+      "nias.aspx",
+      "servisinias",
       "loginnias",
+      "/fincollect/auth",
       "e_gradani.aspx",
       "promjenasubjekta"
     ],
@@ -9172,7 +9178,7 @@
     ]
   },
   "attachments_by_ext": {
-    ".pdf": 1378,
+    ".pdf": 1377,
     ".xlsx": 336,
     ".docx": 366,
     ".xls": 152,
