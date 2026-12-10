@@ -34,8 +34,8 @@ croatia-egradani-open-map/
 ├── data/
 │   ├── scrape_map.json              # URL patterns, page archetypes, DOM selectors, empirical #id/.class inventory
 │   ├── services_catalog.jsonl       # 124 e-Građani services (HR/EN names, areas, NIAS level 1/2/3, backlinks)
-│   ├── attachments_inventory.jsonl  # 2,407 public official document links (.pdf, .docx, .xlsx, etc.)
-│   └── auth_gates.jsonl             # 140 NIAS / mTLS / login endpoints skipped cleanly without authentication
+│   ├── attachments_inventory.jsonl  # 2,406 public official document links (.pdf, .docx, .xlsx, etc.)
+│   └── auth_gates.jsonl             # 150 NIAS / mTLS / login endpoints skipped cleanly without authentication
 ├── crawler/
 │   ├── crawl_egradani.py            # Polite stateless recursive public crawler (--out, --delay, --max-pages)
 │   ├── headless_chrome.py           # Optional headless Chrome / Playwright public renderer (strictly no auth/CAPTCHA bypass)
